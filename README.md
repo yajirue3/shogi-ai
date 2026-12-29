@@ -1,8 +1,8 @@
 # 将棋AI
 
-ブラウザ内で [YaneuraOu](https://github.com/yaneurao/YaneuraOu) の WebAssembly 版
-（`@mizarjp/yaneuraou.k-p`、NNUE KP256）を動かして対局できる将棋AIです。
-サーバー側で思考は行いません。
+Vercel Function 上で [YaneuraOu](https://github.com/yaneurao/YaneuraOu) の WebAssembly 版
+（`@mizarjp/yaneuraou.k-p`、NNUE KP256）を動かし、`/api/move` 経由で対局できる将棋AIです。
+端末側の SharedArrayBuffer 対応に依存しません。
 
 ## 機能
 
@@ -12,6 +12,7 @@
 - 評価値・探索深さ・局面数・読み筋の表示
 - 待った、投了、千日手・詰み判定
 - USI棋譜のコピー
+- 初心者向けの駒の動きガイド（駒を選ぶと動きを表示）
 
 ## 開発
 

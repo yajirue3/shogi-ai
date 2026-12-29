@@ -9,6 +9,7 @@ import {
   standardPieceName,
 } from "tsshogi";
 import { ShogiEngine, type EngineInfo } from "./engine";
+import { guideFor, movementDiagram, pieceGuides } from "./guide";
 import "./style.css";
 
 type Side = Color.BLACK | Color.WHITE;
@@ -39,6 +40,7 @@ app.innerHTML = `
         <span class="player-name" id="bottom-hand-label"></span>
         <div id="bottom-hand" class="hand"></div>
       </div>
+      <div class="piece-info" id="piece-info" hidden></div>
       <p class="hint" id="hint">指したい駒をタップしてください</p>
     </section>
     <aside class="side-panel">
@@ -69,9 +71,19 @@ app.innerHTML = `
       <h2>棋譜</h2>
       <ol id="moves" class="moves"></ol>
       <button id="copy" class="secondary">USI棋譜をコピー</button>
+      <button id="guide-open" class="secondary">駒の動きを見る</button>
     </aside>
   </main>
   <footer class="footer">このサイトは全てMuse AIが制作しました</footer>
+  <div id="guide" class="modal" hidden>
+    <div class="guide-card">
+      <div class="guide-head"><h2>駒の動き</h2><button id="guide-close">閉じる</button></div>
+      <p class="guide-note">●は1マス、→はその方向に何マスでも、◎は跳ぶ動きです。相手の陣地（奥3段）に入ると多くの駒が成れます。取った駒は持ち駒として自分の駒にできます。</p>
+      <div class="guide-grid">
+        ${pieceGuides.map((g) => `<article class="guide-item">${movementDiagram(g)}<div><h3>${g.name}<span>（${g.reading}）</span></h3><p>${g.description}</p></div></article>`).join("")}
+      </div>
+    </div>
+  </div>
   <div id="promotion" class="modal" hidden>
     <div class="modal-card"><p>成りますか？</p><div><button id="promote-yes">成る</button><button id="promote-no">成らない</button></div></div>
   </div>`;
@@ -220,6 +232,20 @@ function render(): void {
   movesEl.scrollTop = movesEl.scrollHeight;
   $<HTMLDivElement>("top-player").classList.toggle("turn", position.color === top && !gameOver);
   $<HTMLDivElement>("bottom-player").classList.toggle("turn", position.color === humanSide && !gameOver);
+  const infoEl = $<HTMLDivElement>("piece-info");
+  const selectedType = selection?.kind === "hand"
+    ? selection.piece
+    : selection?.kind === "square"
+      ? position.board.at(selection.square)?.type
+      : undefined;
+  const guide = selectedType ? guideFor(selectedType) : undefined;
+  if (guide) {
+    infoEl.hidden = false;
+    infoEl.innerHTML = `${movementDiagram(guide)}<div><strong>${guide.name}（${guide.reading}）</strong><p>${guide.description}</p></div>`;
+  } else {
+    infoEl.hidden = true;
+    infoEl.innerHTML = "";
+  }
   $<HTMLParagraphElement>("hint").textContent = gameOver
     ? "対局終了。新規対局で再開できます"
     : engineThinking
@@ -427,6 +453,12 @@ document.querySelectorAll<HTMLButtonElement>("#difficulty-segment button").forEa
     document.querySelectorAll("#difficulty-segment button").forEach((b) => b.classList.toggle("active", b === button));
   };
 });
+
+$<HTMLButtonElement>("guide-open").onclick = () => { $<HTMLDivElement>("guide").hidden = false; };
+$<HTMLButtonElement>("guide-close").onclick = () => { $<HTMLDivElement>("guide").hidden = true; };
+$<HTMLDivElement>("guide").onclick = (event) => {
+  if (event.target === event.currentTarget) $<HTMLDivElement>("guide").hidden = true;
+};
 
 render();
 engine.init(onEngineInfo)

@@ -123,3 +123,22 @@ h2 { font-size: 14px; margin: 18px 0 8px; }
   .segmented button { min-height: 44px; }
   .moves { grid-template-columns: repeat(5, 1fr); max-height: 96px; }
 }
+
+.piece-info { display: flex; gap: 14px; align-items: center; background: #faf7f0; border: 1px solid #d8cfbc; border-radius: 8px; padding: 10px 14px; }
+.piece-info[hidden] { display: none; }
+.piece-info p { margin: 3px 0 0; font-size: 13px; color: #554a3a; line-height: 1.5; }
+.diagram { display: grid; grid-template-columns: repeat(5, 18px); grid-template-rows: repeat(5, 18px); flex: none; background: #e8c98a; border: 1px solid #9a7a45; }
+.diagram .cell { display: grid; place-items: center; font-size: 10px; color: #7a4a18; border-right: 1px solid rgb(154 122 69 / .5); border-bottom: 1px solid rgb(154 122 69 / .5); }
+.diagram .center { font-family: "Hiragino Mincho ProN", "Yu Mincho", serif; font-weight: 700; font-size: 13px; color: #241a0d; background: #fbeecb; }
+.diagram .slide { transform: rotate(var(--r, 0deg)); }
+.guide-card { background: #faf7f0; border-radius: 12px; width: min(860px, 94vw); max-height: 88vh; overflow: auto; padding: 20px; }
+.guide-head { display: flex; justify-content: space-between; align-items: center; }
+.guide-head h2 { margin: 0; font-size: 20px; }
+.guide-head button { border: 0; border-radius: 8px; padding: 10px 16px; background: #ece4d2; font-weight: 700; cursor: pointer; min-height: 44px; }
+.guide-note { color: #554a3a; font-size: 13px; line-height: 1.6; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.guide-item { display: flex; gap: 12px; background: white; border: 1px solid #e2d9c6; border-radius: 8px; padding: 12px; }
+.guide-item h3 { margin: 0; font-family: "Hiragino Mincho ProN", "Yu Mincho", serif; }
+.guide-item h3 span { font-size: 12px; color: #857a66; font-family: inherit; }
+.guide-item p { margin: 4px 0 0; font-size: 13px; color: #554a3a; line-height: 1.55; }
+#guide-open { margin-top: 8px; }

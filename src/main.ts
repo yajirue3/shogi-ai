@@ -1,0 +1,394 @@
+import {
+  Color,
+  InitialPositionType,
+  Move,
+  PieceType,
+  Position,
+  Square,
+  handPieceTypes,
+  standardPieceName,
+} from "tsshogi";
+import { ShogiEngine, type EngineInfo } from "./engine";
+import "./style.css";
+
+type Side = Color.BLACK | Color.WHITE;
+type Selection = { kind: "square"; square: Square } | { kind: "hand"; piece: PieceType } | null;
+
+const difficulties = [
+  { label: "入門", skill: 0, movetime: 300 },
+  { label: "初級", skill: 5, movetime: 500 },
+  { label: "中級", skill: 10, movetime: 1000 },
+  { label: "上級", skill: 15, movetime: 2000 },
+  { label: "最強", skill: 20, movetime: 3000 },
+] as const;
+
+const app = document.querySelector<HTMLDivElement>("#app")!;
+app.innerHTML = `
+  <main class="layout">
+    <section class="board-panel">
+      <div class="hand-row"><span id="top-hand-label"></span><div id="top-hand" class="hand"></div></div>
+      <div id="board" class="board" aria-label="将棋盤"></div>
+      <div class="hand-row"><span id="bottom-hand-label"></span><div id="bottom-hand" class="hand"></div></div>
+    </section>
+    <aside class="side-panel">
+      <h1>将棋AI</h1>
+      <p class="sub">YaneuraOu NNUE KP256 / WebAssembly</p>
+      <div id="status" class="status">エンジンを読み込んでいます…</div>
+      <label>あなたの手番
+        <select id="side"><option value="black">先手</option><option value="white">後手</option></select>
+      </label>
+      <label>強さ
+        <select id="difficulty">${difficulties.map((d, i) => `<option value="${i}" ${i === 2 ? "selected" : ""}>${d.label}（${d.movetime / 1000}秒）</option>`).join("")}</select>
+      </label>
+      <div class="buttons">
+        <button id="new-game">新規対局</button>
+        <button id="undo">待った</button>
+        <button id="resign">投了</button>
+      </div>
+      <dl class="engine-info">
+        <div><dt>評価値</dt><dd id="eval">-</dd></div>
+        <div><dt>深さ</dt><dd id="depth">-</dd></div>
+        <div><dt>探索局面</dt><dd id="nodes">-</dd></div>
+      </dl>
+      <div class="pv"><span>読み筋</span><p id="pv">-</p></div>
+      <h2>棋譜</h2>
+      <ol id="moves" class="moves"></ol>
+      <button id="copy" class="secondary">USI棋譜をコピー</button>
+      <p class="note">評価値はAI側から見た値です。エンジンはすべてブラウザ内で動きます。</p>
+    </aside>
+  </main>
+  <div id="promotion" class="modal" hidden>
+    <div class="modal-card"><p>成りますか？</p><div><button id="promote-yes">成る</button><button id="promote-no">成らない</button></div></div>
+  </div>`;
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const boardEl = $<HTMLDivElement>("board");
+const statusEl = $<HTMLDivElement>("status");
+const sideEl = $<HTMLSelectElement>("side");
+const difficultyEl = $<HTMLSelectElement>("difficulty");
+
+let position = new Position();
+position.reset(InitialPositionType.STANDARD);
+let humanSide: Side = Color.BLACK;
+let selection: Selection = null;
+let legalTargets = new Map<string, Move[]>();
+let history: Move[] = [];
+let gameOver = false;
+let engineReady = false;
+let engineThinking = false;
+let generation = 0;
+const positionCounts = new Map<string, number>();
+
+const engine = new ShogiEngine();
+
+function opposite(color: Side): Side {
+  return color === Color.BLACK ? Color.WHITE : Color.BLACK;
+}
+
+function squareKey(square: Square): string {
+  return `${square.file},${square.rank}`;
+}
+
+function allLegalMoves(): Move[] {
+  const moves: Move[] = [];
+  const fromSquares = position.board.listSquaresByColor(position.color);
+  for (const from of fromSquares) {
+    for (const to of Square.all) {
+      const move = position.createMove(from, to);
+      if (!move) continue;
+      for (const candidate of [move, move.withPromote()]) {
+        if (position.isValidMove(candidate)) moves.push(candidate);
+      }
+    }
+  }
+  for (const piece of handPieceTypes) {
+    if (position.hand(position.color).count(piece) === 0) continue;
+    for (const to of Square.all) {
+      const move = position.createMove(piece, to);
+      if (move && position.isValidMove(move)) moves.push(move);
+    }
+  }
+  // createMove/withPromote can yield duplicates for non-promotable pieces.
+  return [...new Map(moves.map((m) => [m.usi, m])).values()];
+}
+
+function movesFromSelection(): Move[] {
+  if (!selection) return [];
+  return allLegalMoves().filter((move) => {
+    if (selection!.kind === "square") {
+      return move.from instanceof Square && move.from.equals(selection!.square);
+    }
+    return move.from === selection!.piece;
+  });
+}
+
+function refreshTargets(): void {
+  legalTargets = new Map();
+  for (const move of movesFromSelection()) {
+    const key = squareKey(move.to);
+    legalTargets.set(key, [...(legalTargets.get(key) ?? []), move]);
+  }
+}
+
+function pieceLabel(type: PieceType): string {
+  const labels: Partial<Record<PieceType, string>> = {
+    [PieceType.PROM_PAWN]: "と",
+    [PieceType.PROM_LANCE]: "成香",
+    [PieceType.PROM_KNIGHT]: "成桂",
+    [PieceType.PROM_SILVER]: "成銀",
+    [PieceType.HORSE]: "馬",
+    [PieceType.DRAGON]: "龍",
+  };
+  return labels[type] ?? standardPieceName(type);
+}
+
+function renderHand(element: HTMLElement, color: Side, interactive: boolean): void {
+  element.innerHTML = "";
+  const counts = position.hand(color).counts.filter((c) => c.count > 0);
+  if (!counts.length) {
+    element.innerHTML = `<span class="empty-hand">なし</span>`;
+    return;
+  }
+  for (const { type, count } of counts) {
+    const button = document.createElement("button");
+    button.className = "hand-piece";
+    if (selection?.kind === "hand" && selection.piece === type) button.classList.add("selected");
+    button.textContent = `${pieceLabel(type)}${count > 1 ? ` ×${count}` : ""}`;
+    button.disabled = !interactive;
+    button.onclick = () => {
+      selection = selection?.kind === "hand" && selection.piece === type ? null : { kind: "hand", piece: type };
+      refreshTargets();
+      render();
+    };
+    element.append(button);
+  }
+}
+
+function render(): void {
+  const flipped = humanSide === Color.WHITE;
+  const files = flipped ? [1,2,3,4,5,6,7,8,9] : [9,8,7,6,5,4,3,2,1];
+  const ranks = flipped ? [9,8,7,6,5,4,3,2,1] : [1,2,3,4,5,6,7,8,9];
+  const last = history.at(-1);
+  boardEl.innerHTML = "";
+  for (const rank of ranks) {
+    for (const file of files) {
+      const square = new Square(file, rank);
+      const piece = position.board.at(square);
+      const button = document.createElement("button");
+      button.className = "square";
+      button.dataset.coord = `${file}${rank}`;
+      if (selection?.kind === "square" && selection.square.equals(square)) button.classList.add("selected");
+      if (legalTargets.has(squareKey(square))) button.classList.add("target");
+      if (last && last.to.equals(square)) button.classList.add("last");
+      if (piece?.type === PieceType.KING && position.checked && piece.color === position.color) button.classList.add("checked");
+      if (piece) {
+        const span = document.createElement("span");
+        span.className = `piece ${piece.color === humanSide ? "mine" : "theirs"}`;
+        if (piece.type.startsWith("prom") || piece.type === PieceType.HORSE || piece.type === PieceType.DRAGON) span.classList.add("promoted");
+        span.textContent = pieceLabel(piece.type);
+        button.append(span);
+      }
+      button.onclick = () => onSquare(square);
+      boardEl.append(button);
+    }
+  }
+  const top = opposite(humanSide);
+  $<HTMLSpanElement>("top-hand-label").textContent = top === Color.BLACK ? "☗ AIの持ち駒" : "☖ AIの持ち駒";
+  $<HTMLSpanElement>("bottom-hand-label").textContent = humanSide === Color.BLACK ? "☗ あなたの持ち駒" : "☖ あなたの持ち駒";
+  renderHand($("top-hand"), top, false);
+  renderHand($("bottom-hand"), humanSide, isHumanTurn());
+  const movesEl = $<HTMLOListElement>("moves");
+  movesEl.innerHTML = history.map((m) => `<li>${m.usi}</li>`).join("");
+  movesEl.scrollTop = movesEl.scrollHeight;
+  $<HTMLButtonElement>("undo").disabled = engineThinking || history.length < 2;
+  $<HTMLButtonElement>("resign").disabled = gameOver || !engineReady;
+}
+
+function isHumanTurn(): boolean {
+  return engineReady && !gameOver && !engineThinking && position.color === humanSide;
+}
+
+function setStatus(text: string): void {
+  statusEl.textContent = text;
+}
+
+async function choosePromotion(moves: Move[]): Promise<Move> {
+  if (moves.length === 1) return moves[0];
+  const modal = $<HTMLDivElement>("promotion");
+  modal.hidden = false;
+  return new Promise((resolve) => {
+    $<HTMLButtonElement>("promote-yes").onclick = () => {
+      modal.hidden = true;
+      resolve(moves.find((m) => m.promote) ?? moves[0]);
+    };
+    $<HTMLButtonElement>("promote-no").onclick = () => {
+      modal.hidden = true;
+      resolve(moves.find((m) => !m.promote) ?? moves[0]);
+    };
+  });
+}
+
+async function onSquare(square: Square): Promise<void> {
+  if (!isHumanTurn()) return;
+  const targets = legalTargets.get(squareKey(square));
+  if (selection && targets?.length) {
+    const move = await choosePromotion(targets);
+    selection = null;
+    legalTargets.clear();
+    applyMove(move);
+    if (!gameOver) void aiMove();
+    return;
+  }
+  const piece = position.board.at(square);
+  if (piece?.color === humanSide) {
+    selection = selection?.kind === "square" && selection.square.equals(square)
+      ? null
+      : { kind: "square", square };
+  } else {
+    selection = null;
+  }
+  refreshTargets();
+  render();
+}
+
+function recordPosition(): number {
+  const key = position.sfen.split(" ").slice(0, 3).join(" ");
+  const count = (positionCounts.get(key) ?? 0) + 1;
+  positionCounts.set(key, count);
+  return count;
+}
+
+function applyMove(move: Move): void {
+  if (!position.doMove(move)) throw new Error(`不正な指し手です: ${move.usi}`);
+  history.push(move);
+  const repetitions = recordPosition();
+  const legal = allLegalMoves();
+  if (legal.length === 0) {
+    gameOver = true;
+    setStatus(position.color === humanSide ? "詰みです。AIの勝ちです。" : "詰みです。あなたの勝ちです。");
+  } else if (repetitions >= 4) {
+    gameOver = true;
+    setStatus("千日手です。引き分けです。");
+  } else if (position.checked) {
+    setStatus(position.color === humanSide ? "王手されています。" : "王手をかけました。");
+  } else {
+    setStatus(position.color === humanSide ? "あなたの番です。" : "AIが考えています…");
+  }
+  render();
+}
+
+async function aiMove(): Promise<void> {
+  if (gameOver || position.color === humanSide) return;
+  const currentGeneration = generation;
+  engineThinking = true;
+  setStatus("AIが考えています…");
+  render();
+  try {
+    const difficulty = difficulties[Number(difficultyEl.value)];
+    const usi = await engine.bestMove(history.map((m) => m.usi), difficulty.skill, difficulty.movetime);
+    if (currentGeneration !== generation) return;
+    if (usi === "resign") {
+      gameOver = true;
+      setStatus("AIが投了しました。あなたの勝ちです。");
+      return;
+    }
+    if (usi === "win") {
+      gameOver = true;
+      setStatus("AIの入玉宣言勝ちです。");
+      return;
+    }
+    const move = position.createMoveByUSI(usi);
+    if (!move || !position.isValidMove(move)) throw new Error(`AIが不正な手を返しました: ${usi}`);
+    applyMove(move);
+  } catch (error) {
+    if (currentGeneration === generation) {
+      setStatus(error instanceof Error ? error.message : "AIの思考中にエラーが起きました。");
+    }
+  } finally {
+    if (currentGeneration === generation) {
+      engineThinking = false;
+      render();
+    }
+  }
+}
+
+async function newGame(): Promise<void> {
+  generation++;
+  engine.stop();
+  humanSide = sideEl.value === "white" ? Color.WHITE : Color.BLACK;
+  position = new Position();
+  position.reset(InitialPositionType.STANDARD);
+  selection = null;
+  legalTargets.clear();
+  history = [];
+  gameOver = false;
+  engineThinking = false;
+  positionCounts.clear();
+  recordPosition();
+  $<HTMLElement>("eval").textContent = "-";
+  $<HTMLElement>("depth").textContent = "-";
+  $<HTMLElement>("nodes").textContent = "-";
+  $<HTMLElement>("pv").textContent = "-";
+  if (engineReady) await engine.newGame();
+  setStatus(humanSide === Color.BLACK ? "あなたの番です。" : "AIが考えています…");
+  render();
+  if (humanSide === Color.WHITE) void aiMove();
+}
+
+function onEngineInfo(info: EngineInfo): void {
+  if (info.mate !== undefined) $<HTMLElement>("eval").textContent = `詰み ${info.mate}`;
+  else if (info.scoreCp !== undefined) $<HTMLElement>("eval").textContent = `${info.scoreCp > 0 ? "+" : ""}${info.scoreCp}`;
+  if (info.depth !== undefined) $<HTMLElement>("depth").textContent = String(info.depth);
+  if (info.nodes !== undefined) $<HTMLElement>("nodes").textContent = info.nodes.toLocaleString("ja-JP");
+  if (info.pv) $<HTMLElement>("pv").textContent = info.pv;
+}
+
+$<HTMLButtonElement>("new-game").onclick = () => void newGame();
+$<HTMLButtonElement>("resign").onclick = () => {
+  if (gameOver) return;
+  generation++;
+  engine.stop();
+  gameOver = true;
+  engineThinking = false;
+  setStatus("投了しました。AIの勝ちです。");
+  render();
+};
+$<HTMLButtonElement>("undo").onclick = () => {
+  if (engineThinking || history.length < 2) return;
+  generation++;
+  for (let i = 0; i < 2; i++) {
+    const move = history.pop()!;
+    position.undoMove(move);
+  }
+  positionCounts.clear();
+  // Rebuild repetition counts from the remaining history.
+  const replay = new Position();
+  replay.reset(InitialPositionType.STANDARD);
+  const keyOf = (p: Position) => p.sfen.split(" ").slice(0, 3).join(" ");
+  positionCounts.set(keyOf(replay), 1);
+  for (const move of history) {
+    const m = replay.createMoveByUSI(move.usi)!;
+    replay.doMove(m);
+    positionCounts.set(keyOf(replay), (positionCounts.get(keyOf(replay)) ?? 0) + 1);
+  }
+  gameOver = false;
+  selection = null;
+  legalTargets.clear();
+  setStatus("あなたの番です。");
+  render();
+};
+$<HTMLButtonElement>("copy").onclick = async () => {
+  await navigator.clipboard.writeText(`position startpos${history.length ? ` moves ${history.map((m) => m.usi).join(" ")}` : ""}`);
+  setStatus("USI棋譜をコピーしました。");
+};
+
+render();
+engine.init(onEngineInfo)
+  .then(async () => {
+    engineReady = true;
+    await newGame();
+  })
+  .catch((error) => {
+    setStatus(error instanceof Error ? error.message : "エンジンを読み込めませんでした。");
+    render();
+  });

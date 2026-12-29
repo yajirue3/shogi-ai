@@ -27,7 +27,7 @@ app.innerHTML = `
   <main class="layout">
     <section class="board-panel">
       <div class="hand-row"><span id="top-hand-label"></span><div id="top-hand" class="hand"></div></div>
-      <div id="board" class="board" aria-label="将棋盤"></div>
+      <div class="board-wrap"><div id="files" class="files"></div><div id="board" class="board" aria-label="将棋盤"></div><div id="ranks" class="ranks"></div></div>
       <div class="hand-row"><span id="bottom-hand-label"></span><div id="bottom-hand" class="hand"></div></div>
     </section>
     <aside class="side-panel">
@@ -169,6 +169,9 @@ function render(): void {
   const files = flipped ? [1,2,3,4,5,6,7,8,9] : [9,8,7,6,5,4,3,2,1];
   const ranks = flipped ? [9,8,7,6,5,4,3,2,1] : [1,2,3,4,5,6,7,8,9];
   const last = history.at(-1);
+  const rankLabels = ["一","二","三","四","五","六","七","八","九"];
+  $<HTMLDivElement>("files").innerHTML = files.map((f) => `<span>${f}</span>`).join("");
+  $<HTMLDivElement>("ranks").innerHTML = ranks.map((r) => `<span>${rankLabels[r - 1]}</span>`).join("");
   boardEl.innerHTML = "";
   for (const rank of ranks) {
     for (const file of files) {
@@ -176,7 +179,7 @@ function render(): void {
       const piece = position.board.at(square);
       const button = document.createElement("button");
       button.className = "square";
-      button.dataset.coord = `${file}${rank}`;
+      
       if (selection?.kind === "square" && selection.square.equals(square)) button.classList.add("selected");
       if (legalTargets.has(squareKey(square))) button.classList.add("target");
       if (last && last.to.equals(square)) button.classList.add("last");

@@ -24,39 +24,54 @@ const difficulties = [
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">将</span><div><h1>将棋AI</h1><p>やねうら王 WASM</p></div></div>
+    <div id="status" class="status">エンジンを読み込んでいます…</div>
+  </header>
   <main class="layout">
     <section class="board-panel">
-      <div class="hand-row"><span id="top-hand-label"></span><div id="top-hand" class="hand"></div></div>
+      <div class="player-row" id="top-player">
+        <span class="player-name" id="top-hand-label"></span>
+        <div id="top-hand" class="hand"></div>
+      </div>
       <div class="board-wrap"><div id="files" class="files"></div><div id="board" class="board" aria-label="将棋盤"></div><div id="ranks" class="ranks"></div></div>
-      <div class="hand-row"><span id="bottom-hand-label"></span><div id="bottom-hand" class="hand"></div></div>
+      <div class="player-row" id="bottom-player">
+        <span class="player-name" id="bottom-hand-label"></span>
+        <div id="bottom-hand" class="hand"></div>
+      </div>
+      <p class="hint" id="hint">指したい駒をタップしてください</p>
     </section>
     <aside class="side-panel">
-      <h1>将棋AI</h1>
-      <p class="sub">YaneuraOu NNUE KP256 / WebAssembly</p>
-      <div id="status" class="status">エンジンを読み込んでいます…</div>
-      <label>あなたの手番
-        <select id="side"><option value="black">先手</option><option value="white">後手</option></select>
-      </label>
-      <label>強さ
-        <select id="difficulty">${difficulties.map((d, i) => `<option value="${i}" ${i === 2 ? "selected" : ""}>${d.label}（${d.movetime / 1000}秒）</option>`).join("")}</select>
-      </label>
+      <div class="control-group">
+        <span class="control-label">あなたの手番</span>
+        <div class="segmented" id="side-segment">
+          <button data-side="black" class="active">☗ 先手</button>
+          <button data-side="white">☖ 後手</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="control-label">AIの強さ</span>
+        <div class="segmented wrap" id="difficulty-segment">
+          ${difficulties.map((d, i) => `<button data-diff="${i}" class="${i === 2 ? "active" : ""}">${d.label}</button>`).join("")}
+        </div>
+      </div>
       <div class="buttons">
-        <button id="new-game">新規対局</button>
+        <button id="new-game" class="primary">新規対局</button>
         <button id="undo">待った</button>
         <button id="resign">投了</button>
       </div>
-      <dl class="engine-info">
-        <div><dt>評価値</dt><dd id="eval">-</dd></div>
-        <div><dt>深さ</dt><dd id="depth">-</dd></div>
-        <div><dt>探索局面</dt><dd id="nodes">-</dd></div>
-      </dl>
-      <div class="pv"><span>読み筋</span><p id="pv">-</p></div>
+      <div class="eval-box">
+        <div class="eval-head"><span>形勢</span><strong id="eval">-</strong></div>
+        <div class="eval-bar"><div id="eval-fill"></div></div>
+        <div class="eval-meta"><span>深さ <b id="depth">-</b></span><span>局面 <b id="nodes">-</b></span></div>
+        <p class="pv" id="pv">読み筋はここに表示されます</p>
+      </div>
       <h2>棋譜</h2>
       <ol id="moves" class="moves"></ol>
       <button id="copy" class="secondary">USI棋譜をコピー</button>
-      <p class="note">評価値はAI側から見た値です。エンジンはすべてブラウザ内で動きます。</p>
     </aside>
   </main>
+  <footer class="footer">このサイトは全てMuse AIが制作しました</footer>
   <div id="promotion" class="modal" hidden>
     <div class="modal-card"><p>成りますか？</p><div><button id="promote-yes">成る</button><button id="promote-no">成らない</button></div></div>
   </div>`;
@@ -64,8 +79,8 @@ app.innerHTML = `
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const boardEl = $<HTMLDivElement>("board");
 const statusEl = $<HTMLDivElement>("status");
-const sideEl = $<HTMLSelectElement>("side");
-const difficultyEl = $<HTMLSelectElement>("difficulty");
+let selectedSide: "black" | "white" = "black";
+let selectedDifficulty = 2;
 
 let position = new Position();
 position.reset(InitialPositionType.STANDARD);
@@ -203,6 +218,15 @@ function render(): void {
   const movesEl = $<HTMLOListElement>("moves");
   movesEl.innerHTML = history.map((m) => `<li>${m.usi}</li>`).join("");
   movesEl.scrollTop = movesEl.scrollHeight;
+  $<HTMLDivElement>("top-player").classList.toggle("turn", position.color === top && !gameOver);
+  $<HTMLDivElement>("bottom-player").classList.toggle("turn", position.color === humanSide && !gameOver);
+  $<HTMLParagraphElement>("hint").textContent = gameOver
+    ? "対局終了。新規対局で再開できます"
+    : engineThinking
+      ? "AIが考えています…"
+      : selection
+        ? "移動先をタップしてください"
+        : "指したい駒をタップしてください";
   $<HTMLButtonElement>("undo").disabled = engineThinking || history.length < 2;
   $<HTMLButtonElement>("resign").disabled = gameOver || !engineReady;
 }
@@ -287,7 +311,7 @@ async function aiMove(): Promise<void> {
   setStatus("AIが考えています…");
   render();
   try {
-    const difficulty = difficulties[Number(difficultyEl.value)];
+    const difficulty = difficulties[selectedDifficulty];
     const usi = await engine.bestMove(history.map((m) => m.usi), difficulty.skill, difficulty.movetime);
     if (currentGeneration !== generation) return;
     if (usi === "resign") {
@@ -318,7 +342,7 @@ async function aiMove(): Promise<void> {
 async function newGame(): Promise<void> {
   generation++;
   engine.stop();
-  humanSide = sideEl.value === "white" ? Color.WHITE : Color.BLACK;
+  humanSide = selectedSide === "white" ? Color.WHITE : Color.BLACK;
   position = new Position();
   position.reset(InitialPositionType.STANDARD);
   selection = null;
@@ -331,7 +355,7 @@ async function newGame(): Promise<void> {
   $<HTMLElement>("eval").textContent = "-";
   $<HTMLElement>("depth").textContent = "-";
   $<HTMLElement>("nodes").textContent = "-";
-  $<HTMLElement>("pv").textContent = "-";
+  $<HTMLElement>("pv").textContent = "読み筋はここに表示されます";
   if (engineReady) await engine.newGame();
   setStatus(humanSide === Color.BLACK ? "あなたの番です。" : "AIが考えています…");
   render();
@@ -344,6 +368,12 @@ function onEngineInfo(info: EngineInfo): void {
   if (info.depth !== undefined) $<HTMLElement>("depth").textContent = String(info.depth);
   if (info.nodes !== undefined) $<HTMLElement>("nodes").textContent = info.nodes.toLocaleString("ja-JP");
   if (info.pv) $<HTMLElement>("pv").textContent = info.pv;
+  const fill = $<HTMLDivElement>("eval-fill");
+  if (info.mate !== undefined) fill.style.width = info.mate > 0 ? "100%" : "0%";
+  else if (info.scoreCp !== undefined) {
+    const pct = 50 + 50 * (2 / (1 + Math.exp(-info.scoreCp / 600)) - 1);
+    fill.style.width = `${Math.min(98, Math.max(2, pct))}%`;
+  }
 }
 
 $<HTMLButtonElement>("new-game").onclick = () => void newGame();
@@ -384,6 +414,19 @@ $<HTMLButtonElement>("copy").onclick = async () => {
   await navigator.clipboard.writeText(`position startpos${history.length ? ` moves ${history.map((m) => m.usi).join(" ")}` : ""}`);
   setStatus("USI棋譜をコピーしました。");
 };
+
+document.querySelectorAll<HTMLButtonElement>("#side-segment button").forEach((button) => {
+  button.onclick = () => {
+    selectedSide = button.dataset.side as "black" | "white";
+    document.querySelectorAll("#side-segment button").forEach((b) => b.classList.toggle("active", b === button));
+  };
+});
+document.querySelectorAll<HTMLButtonElement>("#difficulty-segment button").forEach((button) => {
+  button.onclick = () => {
+    selectedDifficulty = Number(button.dataset.diff);
+    document.querySelectorAll("#difficulty-segment button").forEach((b) => b.classList.toggle("active", b === button));
+  };
+});
 
 render();
 engine.init(onEngineInfo)

@@ -74,6 +74,8 @@ app.innerHTML = `
       <button id="guide-open" class="secondary">駒の動きを見る</button>
     </aside>
   </main>
+  <div id="toast" class="toast" hidden></div>
+  <div id="banner" class="banner" hidden></div>
   <footer class="footer">このサイトは全てMuse AIが制作しました</footer>
   <div id="guide" class="modal" hidden>
     <div class="guide-card">
@@ -208,7 +210,11 @@ function render(): void {
       button.className = "square";
       
       if (selection?.kind === "square" && selection.square.equals(square)) button.classList.add("selected");
-      if (legalTargets.has(squareKey(square))) button.classList.add("target");
+      const targets = legalTargets.get(squareKey(square));
+      if (targets?.length) {
+        button.classList.add("target");
+        if (targets.some((m) => m.capturedPieceType)) button.classList.add("capture-target");
+      }
       if (last && last.to.equals(square)) button.classList.add("last");
       if (piece?.type === PieceType.KING && position.checked && piece.color === position.color) button.classList.add("checked");
       if (piece) {
@@ -311,19 +317,68 @@ function recordPosition(): number {
   return count;
 }
 
+let audioCtx: AudioContext | null = null;
+function playSound(kind: "move" | "capture" | "check" | "win"): void {
+  try {
+    audioCtx ??= new AudioContext();
+    const notes = { move: [520], capture: [660, 880], check: [880, 880], win: [523, 659, 784, 1046] }[kind];
+    notes.forEach((freq, i) => {
+      const osc = audioCtx!.createOscillator();
+      const gain = audioCtx!.createGain();
+      osc.frequency.value = freq;
+      osc.type = "triangle";
+      gain.gain.setValueAtTime(0.12, audioCtx!.currentTime + i * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx!.currentTime + i * 0.09 + 0.16);
+      osc.connect(gain).connect(audioCtx!.destination);
+      osc.start(audioCtx!.currentTime + i * 0.09);
+      osc.stop(audioCtx!.currentTime + i * 0.09 + 0.18);
+    });
+  } catch { /* 音が出なくても対局は続く */ }
+}
+function showToast(text: string): void {
+  const toast = $<HTMLDivElement>("toast");
+  toast.textContent = text;
+  toast.hidden = false;
+  toast.classList.remove("pop");
+  void toast.offsetWidth;
+  toast.classList.add("pop");
+  window.setTimeout(() => { toast.hidden = true; }, 1400);
+}
+function showBanner(text: string): void {
+  const banner = $<HTMLDivElement>("banner");
+  banner.textContent = text;
+  banner.hidden = false;
+  banner.classList.remove("pop");
+  void banner.offsetWidth;
+  banner.classList.add("pop");
+  window.setTimeout(() => { banner.hidden = true; }, 1800);
+}
+
 function applyMove(move: Move): void {
+  const captured = move.capturedPieceType;
+  const mover = move.color;
   if (!position.doMove(move)) throw new Error(`不正な指し手です: ${move.usi}`);
   history.push(move);
+  if (captured && mover === humanSide) {
+    showToast(`${pieceLabel(captured)}をゲット！`);
+    playSound("capture");
+  } else {
+    playSound("move");
+  }
   const repetitions = recordPosition();
   const legal = allLegalMoves();
   if (legal.length === 0) {
     gameOver = true;
     setStatus(position.color === humanSide ? "詰みです。AIの勝ちです。" : "詰みです。あなたの勝ちです。");
+    showBanner(position.color === humanSide ? "詰み…" : "🎉 詰み！あなたの勝ち！");
+    playSound(position.color === humanSide ? "check" : "win");
   } else if (repetitions >= 4) {
     gameOver = true;
     setStatus("千日手です。引き分けです。");
   } else if (position.checked) {
     setStatus(position.color === humanSide ? "王手されています。" : "王手をかけました。");
+    showBanner(position.color === humanSide ? "⚠️ 王手！" : "🔥 王手！");
+    playSound("check");
   } else {
     setStatus(position.color === humanSide ? "あなたの番です。" : "AIが考えています…");
   }

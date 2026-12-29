@@ -29,6 +29,13 @@ app.innerHTML = `
     <div class="brand"><span class="brand-mark">将</span><div><h1>将棋AI</h1><p>やねうら王 WASM</p></div></div>
     <div id="status" class="status">エンジンを読み込んでいます…</div>
   </header>
+  <section class="hud">
+    <div class="hud-item level-box"><span id="level-label">Lv.1</span><div class="xp-bar"><div id="xp-fill"></div></div><span id="xp-label">0 XP</span></div>
+    <div class="hud-item">🔥 コンボ <strong id="combo">0</strong></div>
+    <div class="hud-item">⚔️ 取った駒 <strong id="captures">0</strong></div>
+    <div class="hud-item mission" id="mission">ミッション: 駒を1つ取ろう</div>
+  </section>
+  <canvas id="particles"></canvas>
   <main class="layout">
     <section class="board-panel">
       <div class="player-row" id="top-player">
@@ -317,6 +324,82 @@ function recordPosition(): number {
   return count;
 }
 
+let xp = Number(localStorage.getItem("shogi-xp") ?? 0);
+let combo = 0;
+let captureCount = 0;
+let missionStage = 0;
+const missions = [
+  { text: "ミッション: 駒を1つ取ろう", xp: 30 },
+  { text: "ミッション: 王手をかけよう", xp: 50 },
+  { text: "ミッション: 駒を成ろう", xp: 50 },
+  { text: "ミッション: 駒を5つ取ろう", xp: 80 },
+  { text: "ミッション: AIに勝とう", xp: 300 },
+];
+function renderHud(): void {
+  const level = Math.floor(Math.sqrt(xp / 100)) + 1;
+  const currentLevelXp = (level - 1) ** 2 * 100;
+  const nextLevelXp = level ** 2 * 100;
+  $<HTMLSpanElement>("level-label").textContent = `Lv.${level}`;
+  $<HTMLSpanElement>("xp-label").textContent = `${xp} XP`;
+  $<HTMLDivElement>("xp-fill").style.width = `${Math.min(100, ((xp - currentLevelXp) / (nextLevelXp - currentLevelXp)) * 100)}%`;
+  $<HTMLElement>("combo").textContent = String(combo);
+  $<HTMLElement>("captures").textContent = String(captureCount);
+  $<HTMLDivElement>("mission").textContent = missions[Math.min(missionStage, missions.length - 1)].text;
+}
+function gainXp(amount: number, label: string): void {
+  const before = Math.floor(Math.sqrt(xp / 100)) + 1;
+  xp += amount;
+  localStorage.setItem("shogi-xp", String(xp));
+  const after = Math.floor(Math.sqrt(xp / 100)) + 1;
+  showToast(`${label} +${amount}XP`);
+  if (after > before) {
+    window.setTimeout(() => { showBanner(`🎉 Lv.${after} になった！`); playSound("win"); burst(90); }, 900);
+  }
+  renderHud();
+}
+function completeMission(stage: number): void {
+  if (missionStage !== stage) return;
+  const mission = missions[stage];
+  missionStage++;
+  window.setTimeout(() => gainXp(mission.xp, "ミッションクリア！"), 500);
+  renderHud();
+}
+function burst(count = 50): void {
+  const canvas = $<HTMLCanvasElement>("particles");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+  const colors = ["#ffd76a", "#ff5c8a", "#5cc8ff", "#7dff8a", "#ff8a5c"];
+  const parts = Array.from({ length: count }, () => ({
+    x: window.innerWidth / 2 + (Math.random() - 0.5) * 240,
+    y: window.innerHeight * 0.42,
+    vx: (Math.random() - 0.5) * 13,
+    vy: -Math.random() * 11 - 4,
+    size: Math.random() * 9 + 4,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    rot: Math.random() * Math.PI,
+  }));
+  const start = performance.now();
+  const tick = (now: number) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const part of parts) {
+      part.x += part.vx; part.y += part.vy; part.vy += 0.42; part.rot += 0.12;
+      ctx.save(); ctx.translate(part.x, part.y); ctx.rotate(part.rot);
+      ctx.fillStyle = part.color; ctx.fillRect(-part.size / 2, -part.size / 2, part.size, part.size * 0.62);
+      ctx.restore();
+    }
+    if (now - start < 1500) requestAnimationFrame(tick);
+    else ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+  requestAnimationFrame(tick);
+}
+function shake(): void {
+  const panel = document.querySelector<HTMLElement>(".board-panel");
+  if (!panel) return;
+  panel.classList.remove("shake"); void panel.offsetWidth; panel.classList.add("shake");
+}
+
 let audioCtx: AudioContext | null = null;
 function playSound(kind: "move" | "capture" | "check" | "win"): void {
   try {
@@ -360,11 +443,29 @@ function applyMove(move: Move): void {
   if (!position.doMove(move)) throw new Error(`不正な指し手です: ${move.usi}`);
   history.push(move);
   if (captured && mover === humanSide) {
-    showToast(`${pieceLabel(captured)}をゲット！`);
+    combo++;
+    captureCount++;
+    showToast(combo >= 2 ? `🔥 ${combo}コンボ！ ${pieceLabel(captured)}ゲット！` : `${pieceLabel(captured)}をゲット！`);
     playSound("capture");
+    burst(28 + combo * 10);
+    shake();
+    gainXp(10 + combo * 5, "駒ゲット");
+    completeMission(0);
+    if (captureCount >= 5) completeMission(3);
+  } else if (mover === humanSide) {
+    combo = 0;
+    playSound("move");
+    gainXp(2, "一手");
   } else {
     playSound("move");
   }
+  if (move.promote && mover === humanSide) {
+    showBanner("✨ 成った！");
+    burst(60);
+    gainXp(20, "成り");
+    completeMission(2);
+  }
+  renderHud();
   const repetitions = recordPosition();
   const legal = allLegalMoves();
   if (legal.length === 0) {
@@ -372,6 +473,7 @@ function applyMove(move: Move): void {
     setStatus(position.color === humanSide ? "詰みです。AIの勝ちです。" : "詰みです。あなたの勝ちです。");
     showBanner(position.color === humanSide ? "詰み…" : "🎉 詰み！あなたの勝ち！");
     playSound(position.color === humanSide ? "check" : "win");
+    if (position.color !== humanSide) { burst(160); gainXp(150, "勝利"); completeMission(4); }
   } else if (repetitions >= 4) {
     gameOver = true;
     setStatus("千日手です。引き分けです。");
@@ -379,6 +481,7 @@ function applyMove(move: Move): void {
     setStatus(position.color === humanSide ? "王手されています。" : "王手をかけました。");
     showBanner(position.color === humanSide ? "⚠️ 王手！" : "🔥 王手！");
     playSound("check");
+    if (position.color !== humanSide) { burst(45); gainXp(25, "王手"); completeMission(1); }
   } else {
     setStatus(position.color === humanSide ? "あなたの番です。" : "AIが考えています…");
   }
@@ -431,6 +534,8 @@ async function newGame(): Promise<void> {
   history = [];
   gameOver = false;
   engineThinking = false;
+  combo = 0;
+  captureCount = 0;
   positionCounts.clear();
   recordPosition();
   $<HTMLElement>("eval").textContent = "-";
@@ -515,6 +620,7 @@ $<HTMLDivElement>("guide").onclick = (event) => {
   if (event.target === event.currentTarget) $<HTMLDivElement>("guide").hidden = true;
 };
 
+renderHud();
 render();
 engine.init(onEngineInfo)
   .then(async () => {
